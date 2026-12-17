@@ -224,7 +224,7 @@ button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
 
 <script>
 'use strict';
-const VERSION='版本 2026.12.17 10:24';
+const VERSION='版本 2026.12.17 10:31';
 const DEMO=false;
 const KEY='bentosum-v1';
 const MAXL=5000;
@@ -319,6 +319,72 @@ function countSol(N,cages,cageOf,giv,limit){
   rec();
   return{count,sols,nodes};
 }
+
+// 純邏輯解題（不猜測）：唯一候選、隱性唯一、便當格組合、數對、區塊指向、便當格必需數字指向
+function logicSolve(N,cages,cageOf,giv){
+  const n=N*N,ALL=(1<<N)-1,K=cages.length;
+  const units=[],uOf=[];for(let i=0;i<n;i++)uOf.push([]);
+  const addU=(u,t)=>{const id=units.length;units.push({c:u,t});u.forEach(i=>uOf[i].push(id));};
+  for(let y=0;y<N;y++)addU([...Array(N).keys()].map(x=>y*N+x),0);
+  for(let x=0;x<N;x++)addU([...Array(N).keys()].map(y=>y*N+x),0);
+  const bm=[];for(let i=0;i<n;i++){const b=boxOf(N,(i/N)|0,i%N);(bm[b]=bm[b]||[]).push(i);}
+  bm.forEach(u=>addU(u,0));
+  const cageU=[];cages.forEach(c=>{cageU.push(units.length);addU(c.cells,1);});
+  const g=new Uint8Array(n),C=new Uint8Array(n);
+  for(let i=0;i<n;i++)C[i]=giv[i]?0:ALL;
+  const place=(i,d)=>{g[i]=d;C[i]=0;const b=1<<(d-1);for(const u of uOf[i])for(const j of units[u].c)if(!g[j])C[j]&=~b;};
+  for(let i=0;i<n;i++)if(giv[i]){g[i]=giv[i];}
+  for(let i=0;i<n;i++)if(giv[i]){const b=1<<(giv[i]-1);for(const u of uOf[i])for(const j of units[u].c)if(!g[j])C[j]&=~b;}
+  const bitc=x=>{let c=0;while(x){x&=x-1;c++;}return c;};
+  const low=x=>{let d=1;while(!(x&1)){x>>=1;d++;}return d;};
+  // 便當格組合：列舉剩下格子的合法填法
+  function cageStep(k){
+    const cells=cages[k].cells.filter(i=>!g[i]);if(!cells.length)return{ch:false,req:0};
+    let rem=cages[k].sum;for(const i of cages[k].cells)if(g[i])rem-=g[i];
+    const poss=new Uint8Array(cells.length);let req=ALL,any=false;
+    const pick=new Uint8Array(cells.length);
+    (function rec(t,used,s){
+      if(t===cells.length){if(s===rem){any=true;for(let q=0;q<t;q++)poss[q]|=1<<(pick[q]-1);req&=used;}return;}
+      const m=C[cells[t]]&~used;
+      for(let d=1;d<=N;d++){const b=1<<(d-1);if(!(m&b)||s+d>rem)continue;pick[t]=d;rec(t+1,used|b,s+d);}
+    })(0,0,0);
+    if(!any)return{ch:false,req:0,bad:true};
+    let ch=false;cells.forEach((i,q)=>{if(C[i]&~poss[q]){C[i]&=poss[q];ch=true;}});
+    return{ch,req:any?req:0,cells};
+  }
+  for(let it=0;it<400;it++){
+    let empty=0;for(let i=0;i<n;i++)if(!g[i])empty++;
+    if(!empty)return g;
+    let prog=false;
+    for(let k=0;k<K;k++){const r=cageStep(k);if(r.bad)return false;if(r.ch)prog=true;}
+    for(let i=0;i<n;i++)if(!g[i]){const c=bitc(C[i]);if(c===0)return false;if(c===1){place(i,low(C[i]));prog=true;}}
+    if(prog)continue;
+    // 隱性唯一（列/行/宮）
+    for(const u of units){if(u.t)continue;
+      for(let d=1;d<=N;d++){const b=1<<(d-1);let pos=-1,cnt=0,has=false;
+        for(const i of u.c){if(g[i]===d){has=true;break;}if(!g[i]&&(C[i]&b)){cnt++;pos=i;}}
+        if(!has&&cnt===1){place(pos,d);prog=true;}}}
+    if(prog)continue;
+    // 數對 / 三數組（裸）
+    for(const u of units){const cs=u.c.filter(i=>!g[i]);
+      for(let a=0;a<cs.length;a++){const m=C[cs[a]];const sz=bitc(m);if(sz<2||sz>3)continue;
+        const grp=cs.filter(i=>(C[i]|m)===m);if(grp.length!==sz)continue;
+        for(const i of cs){if(grp.includes(i))continue;if(C[i]&m){C[i]&=~m;prog=true;}}}}
+    if(prog)continue;
+    // 指向：某數字在單位 u 內的可能位置全落在另一個單位 v 中 → v 其他格排除
+    //（含便當格：此便當格一定要用到的數字）
+    for(let ui=0;ui<units.length;ui++){const u=units[ui];
+      let need=ALL;
+      if(u.t){const k=cageU.indexOf(ui);const r=cageStep(k);need=r.req||0;}
+      else{for(const i of u.c)if(g[i])need&=~(1<<(g[i]-1));}
+      for(let d=1;d<=N;d++){const b=1<<(d-1);if(!(need&b))continue;
+        const ps=u.c.filter(i=>!g[i]&&(C[i]&b));if(!ps.length)continue;
+        const common=uOf[ps[0]].filter(v=>v!==ui&&ps.every(i=>uOf[i].includes(v)));
+        for(const v of common)for(const j of units[v].c){if(g[j]||ps.includes(j))continue;if(C[j]&b){C[j]&=~b;prog=true;}}}}
+    if(!prog)return false;
+  }
+  return false;
+}
 const DIST={
   a:[[2,.55],[3,.45]],
   b:[[2,.4],[3,.45],[4,.15]],
@@ -350,6 +416,11 @@ function gen(r,N,dist,extra,tries){
       const a=res.sols[0],b=res.sols[1],diff=[];
       for(let i=0;i<n;i++)if(!giv[i]&&a[i]!==b[i])diff.push(i);
       const i=diff[r()*diff.length|0];giv[i]=sol[i];need++;
+    }
+    // 保證不用猜：純邏輯解不開就再送數字
+    for(let guard=0;guard<n&&!logicSolve(N,cs.cages,cs.cageOf,giv);guard++){
+      const e=[];for(let i=0;i<n;i++)if(!giv[i])e.push(i);
+      const i=e[r()*e.length|0];giv[i]=sol[i];need++;
     }
     if(!best||need<best.need)best={cs,giv,need};
     if(need===0)break;
